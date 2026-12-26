@@ -1,17 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShoppingCart, Plus, Search, Trash2 } from 'lucide-react';
+import { ShoppingCart, Plus, Search, Eye, Download, Printer, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { formatINR, formatDateDDMMYYYY } from '../lib/gst';
+import InvoiceTemplate from '../invoice/InvoiceTemplate';
 
 export default function PurchaseInvoices() {
-  const { user } = useAuth();
+  const { user, company } = useAuth();
   const navigate = useNavigate();
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+
+  // Single-bill direct PDF download state
+  const [singleDoc, setSingleDoc] = useState(null);
+  const [downloadingId, setDownloadingId] = useState(null);
+  const singleContainerRef = useRef(null);
 
   const loadInvoices = useCallback(async () => {
     if (!user) return;
@@ -19,7 +25,7 @@ export default function PurchaseInvoices() {
     try {
       const { data, error } = await supabase
         .from('purchase_invoices')
-        .select('*')
+        .select('*, party:parties(email)')
         .order('invoice_date', { ascending: false })
         .order('created_at', { ascending: false });
       if (error) throw error;
@@ -34,6 +40,42 @@ export default function PurchaseInvoices() {
   useEffect(() => {
     loadInvoices();
   }, [loadInvoices]);
+
+  const handleDownloadSinglePDF = async (inv) => {
+    setDownloadingId(inv.id);
+    try {
+      const { data: billItems, error } = await supabase
+        .from('purchase_invoice_items')
+        .select('*')
+        .eq('invoice_id', inv.id)
+        .order('sr_no', { ascending: true });
+      if (error) throw error;
+
+      setSingleDoc({ invoice: inv, items: billItems || [] });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      const container = singleContainerRef.current;
+      if (!container) throw new Error('Could not prepare PDF.');
+
+      const html2pdf = (await import('html2pdf.js')).default;
+      const safeNo = (inv.bill_no || '1').replace(/[^a-zA-Z0-9-_]/g, '_');
+      const opt = {
+        margin: 0,
+        filename: `Purchase-Bill-${safeNo}.pdf`,
+        image: { type: 'jpeg', quality: 0.98 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#FFFFFF' },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      };
+      await html2pdf().set(opt).from(container).save();
+      toast.success(`Downloaded Purchase-Bill-${safeNo}.pdf`);
+    } catch (err) {
+      console.error(err);
+      toast.error(err.message || 'Failed to generate PDF.');
+    } finally {
+      setSingleDoc(null);
+      setDownloadingId(null);
+    }
+  };
 
   const handleDelete = async (inv) => {
     if (
@@ -138,14 +180,14 @@ export default function PurchaseInvoices() {
                   <th>Payment</th>
                   <th>Grand Total</th>
                   <th>Balance</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
+                  <th style={{ textAlign: 'right' }}>PDF / Print / Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((inv) => (
                   <tr key={inv.id}>
                     <td>{formatDateDDMMYYYY(inv.invoice_date)}</td>
-                    <td style={{ fontWeight: 600 }}>{inv.bill_no}</td>
+                    <td style={{ fontWeight: 700, color: 'var(--teal)' }}>{inv.bill_no}</td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{inv.vendor_name}</div>
                       {inv.vendor_gstin && (
@@ -158,20 +200,49 @@ export default function PurchaseInvoices() {
                     <td style={{ fontWeight: 700 }}>₹ {formatINR(inv.grand_total)}</td>
                     <td>
                       {Number(inv.balance_amount) > 0 ? (
-                        <span className="badge badge-amber">₹ {formatINR(inv.balance_amount)}</span>
+                        <span className="badge badge-amber">
+                          Due ₹ {formatINR(inv.balance_amount)}
+                        </span>
                       ) : (
                         <span className="badge badge-green">Paid</span>
                       )}
                     </td>
                     <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm btn-icon"
-                        onClick={() => handleDelete(inv)}
-                        title="Delete & reverse stock"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      <div style={{ display: 'inline-flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-sm"
+                          onClick={() => navigate(`/purchases/${inv.id}`)}
+                        >
+                          <Eye size={13} />
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={downloadingId === inv.id}
+                          onClick={() => handleDownloadSinglePDF(inv)}
+                        >
+                          <Download size={13} />
+                          {downloadingId === inv.id ? '...' : 'PDF'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => navigate(`/purchases/${inv.id}?print=1`)}
+                        >
+                          <Printer size={13} />
+                          Print
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm btn-icon"
+                          onClick={() => handleDelete(inv)}
+                          title="Delete & reverse stock"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -180,6 +251,23 @@ export default function PurchaseInvoices() {
           </div>
         )}
       </div>
+
+      {singleDoc && (
+        <div
+          aria-hidden="true"
+          style={{ height: 0, overflow: 'hidden', position: 'relative', width: '210mm' }}
+        >
+          <div ref={singleContainerRef} style={{ width: '210mm', background: '#FFFFFF' }}>
+            <InvoiceTemplate
+              company={company}
+              invoice={singleDoc.invoice}
+              items={singleDoc.items}
+              docType="purchase"
+              embedded
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Phone } from 'lucide-react';
+import { Phone, Mail } from 'lucide-react';
 import {
   formatINR,
   formatDateDDMMYYYY,
@@ -24,6 +24,10 @@ export default function InvoiceTemplate({
   const partyAddress = isPurchase ? invoice?.vendor_address : invoice?.customer_address;
   const partyGstin = isPurchase ? invoice?.vendor_gstin : invoice?.customer_gstin;
   const partyPhone = isPurchase ? invoice?.vendor_phone : invoice?.customer_phone;
+  const partyEmail =
+    invoice?.party?.email ||
+    (isPurchase ? invoice?.vendor_email : invoice?.customer_email) ||
+    '';
   const docNumber = isPurchase ? invoice?.bill_no : invoice?.invoice_no_full;
   const settledAmount = isPurchase ? invoice?.paid_amount : invoice?.received_amount;
   const intraState = useMemo(
@@ -208,17 +212,26 @@ export default function InvoiceTemplate({
             backgroundColor: TEAL,
             borderBottomLeftRadius: 68,
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
+            flexDirection: 'column',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            gap: 5,
             padding: '0 28px',
             color: '#FFFFFF',
           }}
         >
-          {(company?.phone || company?.email) && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 14, fontWeight: 500 }}>
-              <Phone size={17} fill="#FFFFFF" />
+          {company?.phone && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
+              <Phone size={15} fill="#FFFFFF" />
               <span style={{ opacity: 0.65 }}>|</span>
-              <span>{company?.phone || company?.email}</span>
+              <span>{company.phone}</span>
+            </div>
+          )}
+          {company?.email && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 12.5, fontWeight: 500 }}>
+              <Mail size={14} />
+              <span style={{ opacity: 0.65 }}>|</span>
+              <span>{company.email}</span>
             </div>
           )}
         </div>
@@ -273,6 +286,11 @@ export default function InvoiceTemplate({
           {partyPhone && (
             <div style={{ fontSize: 12, color: '#374151', marginTop: 2 }}>
               Phone: {partyPhone}
+            </div>
+          )}
+          {partyEmail && (
+            <div style={{ fontSize: 12, color: '#374151', marginTop: 2 }}>
+              Email: {partyEmail}
             </div>
           )}
         </div>

@@ -6,11 +6,15 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import InvoiceTemplate from '../invoice/InvoiceTemplate';
 
-export default function InvoiceView() {
+export default function InvoiceView({ docType = 'sales' }) {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { company } = useAuth();
+
+  const isPurchase = docType === 'purchase';
+  const listRoute = isPurchase ? '/purchases' : '/sales';
+  const newRoute = isPurchase ? '/purchases/new' : '/sales/new';
 
   const [invoice, setInvoice] = useState(null);
   const [items, setItems] = useState([]);
@@ -21,10 +25,13 @@ export default function InvoiceView() {
     async function load() {
       setLoading(true);
       try {
+        const headerTable = isPurchase ? 'purchase_invoices' : 'sales_invoices';
+        const itemsTable = isPurchase ? 'purchase_invoice_items' : 'sales_invoice_items';
+
         const [invRes, itemsRes] = await Promise.all([
-          supabase.from('sales_invoices').select('*').eq('id', id).single(),
+          supabase.from(headerTable).select('*, party:parties(email)').eq('id', id).single(),
           supabase
-            .from('sales_invoice_items')
+            .from(itemsTable)
             .select('*')
             .eq('invoice_id', id)
             .order('sr_no', { ascending: true }),
@@ -35,13 +42,13 @@ export default function InvoiceView() {
         setItems(itemsRes.data || []);
       } catch (err) {
         toast.error(err.message || 'Could not load invoice.');
-        navigate('/sales');
+        navigate(listRoute);
       } finally {
         setLoading(false);
       }
     }
     load();
-  }, [id, navigate]);
+  }, [id, isPurchase, listRoute, navigate]);
 
   useEffect(() => {
     if (!loading && invoice && searchParams.get('print') === '1') {
@@ -59,10 +66,12 @@ export default function InvoiceView() {
     setDownloading(true);
     try {
       const html2pdf = (await import('html2pdf.js')).default;
-      const safeNo = (invoice?.invoice_no_full || '1').replace(/[^a-zA-Z0-9-_]/g, '_');
+      const rawNo = isPurchase ? invoice?.bill_no : invoice?.invoice_no_full;
+      const safeNo = (rawNo || '1').replace(/[^a-zA-Z0-9-_]/g, '_');
+      const prefix = isPurchase ? 'Purchase-Bill' : 'Invoice';
       const opt = {
         margin: 0,
-        filename: `Invoice-${safeNo}.pdf`,
+        filename: `${prefix}-${safeNo}.pdf`,
         image: { type: 'jpeg', quality: 0.98 },
         html2canvas: { scale: 2, useCORS: true, backgroundColor: '#FFFFFF' },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
@@ -83,6 +92,9 @@ export default function InvoiceView() {
 
   if (!invoice) return null;
 
+  const docNo = isPurchase ? invoice.bill_no : invoice.invoice_no_full;
+  const partyName = isPurchase ? invoice.vendor_name : invoice.customer_name;
+
   return (
     <div>
       <div className="page-header no-print">
@@ -90,14 +102,14 @@ export default function InvoiceView() {
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => navigate('/sales')}
+            onClick={() => navigate(listRoute)}
           >
             <ArrowLeft size={15} />
             Back
           </button>
           <div>
             <h1 className="page-title" style={{ fontSize: 18 }}>
-              Invoice #{invoice.invoice_no_full} — {invoice.customer_name}
+              {isPurchase ? 'Purchase Bill' : 'Invoice'} #{docNo} — {partyName}
             </h1>
             <p className="page-subtitle">Ready to download as A4 PDF or print</p>
           </div>
@@ -107,10 +119,10 @@ export default function InvoiceView() {
           <button
             type="button"
             className="btn btn-soft"
-            onClick={() => navigate('/sales/new')}
+            onClick={() => navigate(newRoute)}
           >
             <Plus size={15} />
-            Create Another Invoice
+            {isPurchase ? 'Create Another Purchase' : 'Create Another Invoice'}
           </button>
           <button
             type="button"
@@ -118,7 +130,7 @@ export default function InvoiceView() {
             onClick={() => window.print()}
           >
             <Printer size={15} />
-            Print Invoice
+            {isPurchase ? 'Print Bill' : 'Print Invoice'}
           </button>
           <button
             type="button"
@@ -133,7 +145,12 @@ export default function InvoiceView() {
       </div>
 
       <div style={{ overflowX: 'auto', paddingBottom: 24 }}>
-        <InvoiceTemplate company={company} invoice={invoice} items={items} />
+        <InvoiceTemplate
+          company={company}
+          invoice={invoice}
+          items={items}
+          docType={isPurchase ? 'purchase' : 'sales'}
+        />
       </div>
     </div>
   );

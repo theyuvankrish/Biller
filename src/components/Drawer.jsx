@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 export default function Drawer({ open, title, onClose, children, footer, maxWidth = 650 }) {
@@ -13,7 +14,7 @@ export default function Drawer({ open, title, onClose, children, footer, maxWidt
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="drawer-backdrop"
       onMouseDown={(e) => {
@@ -36,6 +37,7 @@ export default function Drawer({ open, title, onClose, children, footer, maxWidt
         <div className="drawer-body">{children}</div>
         {footer && <div className="drawer-footer">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

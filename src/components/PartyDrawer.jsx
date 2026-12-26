@@ -108,6 +108,7 @@ export default function PartyDrawer({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    e.stopPropagation();
     if (!user) return;
 
     if (!form.company_name.trim()) {

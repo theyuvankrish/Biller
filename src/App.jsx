@@ -86,9 +86,16 @@ export default function App() {
             <Route path="/products" element={<Products />} />
             <Route path="/purchases" element={<PurchaseInvoices />} />
             <Route path="/purchases/new" element={<PurchaseInvoiceForm />} />
+            <Route
+              path="/purchases/:id"
+              element={<InvoiceView key="purchase-view" docType="purchase" />}
+            />
             <Route path="/sales" element={<SalesInvoices />} />
             <Route path="/sales/new" element={<SalesInvoiceForm />} />
-            <Route path="/sales/:id" element={<InvoiceView />} />
+            <Route
+              path="/sales/:id"
+              element={<InvoiceView key="sales-view" docType="sales" />}
+            />
             <Route path="/reports" element={<Navigate to="/reports/sales" replace />} />
             <Route path="/reports/sales" element={<Reports key="sales-report" reportType="sales" />} />
             <Route

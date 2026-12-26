@@ -142,6 +142,7 @@ export default function ProductDrawer({ open, onClose, editingProduct = null, on
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    e.stopPropagation();
     if (!user) return;
     if (!form.name.trim()) {
       toast.error('Product / Service Name is required.');

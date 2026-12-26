@@ -196,6 +196,30 @@ export function calculateInvoiceTotals({
   };
 }
 
+/**
+ * Computes the next running invoice/bill number (1, 2, 3...) based ONLY on
+ * currently existing active records so deleted invoice numbers are never counted.
+ */
+export function computeNextRunningNumber(rawValues = []) {
+  const used = new Set();
+  rawValues.forEach((val) => {
+    if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
+      used.add(val);
+    } else if (val !== null && val !== undefined) {
+      const m = /(\d+)\s*$/.exec(String(val).trim());
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > 0) used.add(n);
+      }
+    }
+  });
+  let next = 1;
+  while (used.has(next)) {
+    next += 1;
+  }
+  return next;
+}
+
 export function formatINR(amount) {
   const num = Number(amount) || 0;
   return new Intl.NumberFormat('en-IN', {

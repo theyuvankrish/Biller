@@ -18,6 +18,7 @@ import {
   GST_RATES,
   UOM_OPTIONS,
   calculateInvoiceTotals,
+  computeNextRunningNumber,
   formatINR,
   getLocalISODate,
 } from '../lib/gst';
@@ -32,7 +33,7 @@ const EMPTY_ROW = () => ({
   product_name: '',
   item_note: '',
   hsn_sac: '',
-  qty: 1,
+  qty: '',
   uom: 'PCS',
   price: 0,
   discount: 0,
@@ -65,7 +66,7 @@ export default function SalesInvoiceForm() {
   // Invoice Detail (Attachment 7 right card)
   const [invoiceType, setInvoiceType] = useState('Regular');
   const [invoicePrefix, setInvoicePrefix] = useState(company?.invoice_prefix ?? '');
-  const [invoiceNumber, setInvoiceNumber] = useState(company?.next_invoice_no || 1);
+  const [invoiceNumber, setInvoiceNumber] = useState(1);
   const [invoiceDate, setInvoiceDate] = useState(today);
   const [deliveryMode, setDeliveryMode] = useState('');
 
@@ -97,16 +98,23 @@ export default function SalesInvoiceForm() {
   useEffect(() => {
     if (!user) return;
     async function loadMasters() {
-      const [cRes, pRes] = await Promise.all([
+      const [cRes, pRes, invRes] = await Promise.all([
         supabase
           .from('parties')
           .select('*')
           .in('company_type', ['customer', 'both'])
           .order('company_name'),
         supabase.from('products').select('*').order('name'),
+        supabase.from('sales_invoices').select('invoice_number'),
       ]);
       if (cRes.data) setCustomers(cRes.data);
       if (pRes.data) setProducts(pRes.data);
+      if (invRes.data) {
+        const nextRunning = computeNextRunningNumber(
+          invRes.data.map((r) => r.invoice_number)
+        );
+        setInvoiceNumber(nextRunning);
+      }
     }
     loadMasters();
   }, [user]);
@@ -114,7 +122,6 @@ export default function SalesInvoiceForm() {
   useEffect(() => {
     if (company) {
       setInvoicePrefix(company.invoice_prefix ?? '');
-      setInvoiceNumber(company.next_invoice_no || 1);
       if (company.state && !placeOfSupply) setPlaceOfSupply(company.state);
       if (company.terms_detail) setTermsDetail(company.terms_detail);
     }
@@ -136,6 +143,35 @@ export default function SalesInvoiceForm() {
     if (c.state) setPlaceOfSupply(c.state);
   };
 
+  const applyProductToRow = (row, prod) => {
+    const rawDisc = Number(prod.sale_discount) || 0;
+    const prodDiscIsPct = prod.sale_discount_type === 'Percent';
+    const priceNum = Number(prod.sell_price) || 0;
+    let mappedDiscount = 0;
+    if (rawDisc > 0) {
+      if (discountMode === '%' && prodDiscIsPct) mappedDiscount = rawDisc;
+      else if (discountMode === 'Rs' && !prodDiscIsPct) mappedDiscount = rawDisc;
+      else if (discountMode === '%' && !prodDiscIsPct && priceNum > 0) {
+        mappedDiscount = Number(((rawDisc / priceNum) * 100).toFixed(2));
+      } else if (discountMode === 'Rs' && prodDiscIsPct) {
+        mappedDiscount = Number(((priceNum * rawDisc) / 100).toFixed(2));
+      }
+    }
+    return {
+      ...row,
+      product_id: prod.id,
+      item_type: prod.item_type || 'product',
+      product_name: prod.name,
+      item_note: prod.note || '',
+      hsn_sac: prod.hsn_sac || '',
+      uom: prod.uom || 'PCS',
+      price: priceNum,
+      discount: mappedDiscount,
+      tax_rate: Number(prod.tax_rate) || 0,
+      available_stock: prod.item_type === 'product' ? Number(prod.stock_qty) || 0 : null,
+    };
+  };
+
   const handleProductPick = (index, prodId) => {
     const prod = products.find((p) => p.id === prodId);
     setItems((prev) =>
@@ -144,32 +180,7 @@ export default function SalesInvoiceForm() {
         if (!prod) {
           return { ...row, product_id: '', available_stock: null };
         }
-        const rawDisc = Number(prod.sale_discount) || 0;
-        const prodDiscIsPct = prod.sale_discount_type === 'Percent';
-        const priceNum = Number(prod.sell_price) || 0;
-        let mappedDiscount = 0;
-        if (rawDisc > 0) {
-          if (discountMode === '%' && prodDiscIsPct) mappedDiscount = rawDisc;
-          else if (discountMode === 'Rs' && !prodDiscIsPct) mappedDiscount = rawDisc;
-          else if (discountMode === '%' && !prodDiscIsPct && priceNum > 0) {
-            mappedDiscount = Number(((rawDisc / priceNum) * 100).toFixed(2));
-          } else if (discountMode === 'Rs' && prodDiscIsPct) {
-            mappedDiscount = Number(((priceNum * rawDisc) / 100).toFixed(2));
-          }
-        }
-        return {
-          ...row,
-          product_id: prod.id,
-          item_type: prod.item_type || 'product',
-          product_name: prod.name,
-          item_note: prod.note || '',
-          hsn_sac: prod.hsn_sac || '',
-          uom: prod.uom || 'PCS',
-          price: priceNum,
-          discount: mappedDiscount,
-          tax_rate: Number(prod.tax_rate) || 0,
-          available_stock: prod.item_type === 'product' ? Number(prod.stock_qty) || 0 : null,
-        };
+        return applyProductToRow(row, prod);
       })
     );
   };
@@ -310,6 +321,7 @@ export default function SalesInvoiceForm() {
   };
 
   return (
+    <>
     <form
       onSubmit={(e) => {
         e.preventDefault();
@@ -671,6 +683,7 @@ export default function SalesInvoiceForm() {
                           type="number"
                           min="0"
                           step="0.01"
+                          placeholder="Qty."
                           className={`input ${exceedsStock ? 'input-error' : ''}`}
                           value={items[idx].qty}
                           onChange={(e) => updateRow(idx, 'qty', e.target.value)}
@@ -1027,6 +1040,7 @@ export default function SalesInvoiceForm() {
           </div>
         </div>
       </div>
+    </form>
 
       <PartyDrawer
         open={customerDrawerOpen}
@@ -1042,9 +1056,20 @@ export default function SalesInvoiceForm() {
         open={productDrawerOpen}
         onClose={() => setProductDrawerOpen(false)}
         onSaved={(newProd) => {
-          setProducts((prev) => [newProd, ...prev]);
+          setProducts((prev) =>
+            [...prev.filter((p) => p.id !== newProd.id), newProd].sort((a, b) =>
+              (a.name || '').localeCompare(b.name || '')
+            )
+          );
+          setItems((prev) => {
+            const emptyIdx = prev.findIndex((r) => !r.product_id && !r.product_name.trim());
+            if (emptyIdx !== -1) {
+              return prev.map((r, i) => (i === emptyIdx ? applyProductToRow(r, newProd) : r));
+            }
+            return [...prev, applyProductToRow(EMPTY_ROW(), newProd)];
+          });
         }}
       />
-    </form>
+    </>
   );
 }

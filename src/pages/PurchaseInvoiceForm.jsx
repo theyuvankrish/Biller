@@ -6,6 +6,7 @@ import {
   Trash2,
   ArrowLeft,
   Save,
+  Printer,
   UserPlus,
   PackagePlus,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import {
   GST_RATES,
   UOM_OPTIONS,
   calculateInvoiceTotals,
+  computeNextRunningNumber,
   formatINR,
   getLocalISODate,
 } from '../lib/gst';
@@ -59,8 +61,9 @@ export default function PurchaseInvoiceForm() {
   const [reverseCharge, setReverseCharge] = useState('No');
   const [placeOfSupply, setPlaceOfSupply] = useState(company?.state || '');
 
-  // Bill details
-  const [billNo, setBillNo] = useState('');
+  // Bill details (automatic running number)
+  const [billPrefix, setBillPrefix] = useState('PUR-');
+  const [billNumber, setBillNumber] = useState(1);
   const [invoiceDate, setInvoiceDate] = useState(today);
   const [dueDate, setDueDate] = useState(defaultDue);
 
@@ -88,16 +91,23 @@ export default function PurchaseInvoiceForm() {
   useEffect(() => {
     if (!user) return;
     async function loadMasters() {
-      const [vRes, pRes] = await Promise.all([
+      const [vRes, pRes, purRes] = await Promise.all([
         supabase
           .from('parties')
           .select('*')
           .in('company_type', ['vendor', 'both'])
           .order('company_name'),
         supabase.from('products').select('*').order('name'),
+        supabase.from('purchase_invoices').select('bill_no'),
       ]);
       if (vRes.data) setVendors(vRes.data);
       if (pRes.data) setProducts(pRes.data);
+      if (purRes.data) {
+        const nextRunning = computeNextRunningNumber(
+          purRes.data.map((r) => r.bill_no)
+        );
+        setBillNumber(nextRunning);
+      }
     }
     loadMasters();
   }, [user]);
@@ -123,6 +133,35 @@ export default function PurchaseInvoiceForm() {
     if (v.state) setPlaceOfSupply(v.state);
   };
 
+  const applyProductToRow = (row, prod) => {
+    const rawDisc = Number(prod.purchase_discount) || 0;
+    const prodDiscIsPct = prod.purchase_discount_type === 'Percent';
+    const priceNum = Number(prod.purchase_price) || 0;
+    let mappedDiscount = 0;
+    if (rawDisc > 0) {
+      if (discountMode === '%' && prodDiscIsPct) mappedDiscount = rawDisc;
+      else if (discountMode === 'Rs' && !prodDiscIsPct) mappedDiscount = rawDisc;
+      else if (discountMode === '%' && !prodDiscIsPct && priceNum > 0) {
+        mappedDiscount = Number(((rawDisc / priceNum) * 100).toFixed(2));
+      } else if (discountMode === 'Rs' && prodDiscIsPct) {
+        mappedDiscount = Number(((priceNum * rawDisc) / 100).toFixed(2));
+      }
+    }
+    return {
+      ...row,
+      product_id: prod.id,
+      item_type: prod.item_type || 'product',
+      product_name: prod.name,
+      item_note: prod.note || '',
+      hsn_sac: prod.hsn_sac || '',
+      uom: prod.uom || 'PCS',
+      price: priceNum,
+      discount: mappedDiscount,
+      tax_rate: Number(prod.tax_rate) || 0,
+      available_stock: prod.item_type === 'product' ? Number(prod.stock_qty) || 0 : null,
+    };
+  };
+
   const handleProductPick = (index, prodId) => {
     const prod = products.find((p) => p.id === prodId);
     setItems((prev) =>
@@ -131,32 +170,7 @@ export default function PurchaseInvoiceForm() {
         if (!prod) {
           return { ...row, product_id: '', available_stock: null };
         }
-        const rawDisc = Number(prod.purchase_discount) || 0;
-        const prodDiscIsPct = prod.purchase_discount_type === 'Percent';
-        const priceNum = Number(prod.purchase_price) || 0;
-        let mappedDiscount = 0;
-        if (rawDisc > 0) {
-          if (discountMode === '%' && prodDiscIsPct) mappedDiscount = rawDisc;
-          else if (discountMode === 'Rs' && !prodDiscIsPct) mappedDiscount = rawDisc;
-          else if (discountMode === '%' && !prodDiscIsPct && priceNum > 0) {
-            mappedDiscount = Number(((rawDisc / priceNum) * 100).toFixed(2));
-          } else if (discountMode === 'Rs' && prodDiscIsPct) {
-            mappedDiscount = Number(((priceNum * rawDisc) / 100).toFixed(2));
-          }
-        }
-        return {
-          ...row,
-          product_id: prod.id,
-          item_type: prod.item_type || 'product',
-          product_name: prod.name,
-          item_note: prod.note || '',
-          hsn_sac: prod.hsn_sac || '',
-          uom: prod.uom || 'PCS',
-          price: priceNum,
-          discount: mappedDiscount,
-          tax_rate: Number(prod.tax_rate) || 0,
-          available_stock: prod.item_type === 'product' ? Number(prod.stock_qty) || 0 : null,
-        };
+        return applyProductToRow(row, prod);
       })
     );
   };
@@ -199,14 +213,13 @@ export default function PurchaseInvoiceForm() {
 
   const balanceAmount = Math.max(0, Number((calc.grandTotal - (Number(paidAmount) || 0)).toFixed(2)));
 
-  const handleSave = async (e) => {
-    e.preventDefault();
+  const savePurchase = async (andPrint = false) => {
     if (!vendorName.trim()) {
       toast.error('Please select or enter Vendor M/S name.');
       return;
     }
-    if (!billNo.trim()) {
-      toast.error('Please enter Vendor Bill No.');
+    if (!billNumber || Number(billNumber) < 1) {
+      toast.error('Please enter a valid Purchase Bill No.');
       return;
     }
     if (!placeOfSupply) {
@@ -222,6 +235,9 @@ export default function PurchaseInvoiceForm() {
 
     setSaving(true);
     try {
+      const billNumInt = Math.floor(Number(billNumber));
+      const fullBillNo = `${billPrefix || ''}${billNumInt}`;
+
       const header = {
         vendor_id: vendorId || '',
         vendor_name: vendorName.trim(),
@@ -231,7 +247,7 @@ export default function PurchaseInvoiceForm() {
         vendor_address: vendorAddress.trim(),
         place_of_supply: placeOfSupply,
         reverse_charge: reverseCharge,
-        bill_no: billNo.trim(),
+        bill_no: fullBillNo,
         invoice_date: invoiceDate,
         due_date: dueDate || '',
         discount_mode: discountMode,
@@ -255,14 +271,18 @@ export default function PurchaseInvoiceForm() {
         remarks,
       };
 
-      const { error } = await supabase.rpc('create_purchase_invoice', {
+      const { data: createdId, error } = await supabase.rpc('create_purchase_invoice', {
         p_header: header,
         p_items: validItems,
       });
       if (error) throw error;
 
-      toast.success('Purchase invoice saved! Bought items added to inventory.');
-      navigate('/purchases');
+      toast.success(`Purchase invoice ${fullBillNo} saved! Items added to inventory.`);
+      if (createdId) {
+        navigate(andPrint ? `/purchases/${createdId}?print=1` : `/purchases/${createdId}`);
+      } else {
+        navigate('/purchases');
+      }
     } catch (err) {
       toast.error(err.message || 'Failed to save purchase invoice.');
     } finally {
@@ -271,7 +291,13 @@ export default function PurchaseInvoiceForm() {
   };
 
   return (
-    <form onSubmit={handleSave}>
+    <>
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        savePurchase(false);
+      }}
+    >
       <div className="page-header">
         <h1 className="page-title">
           <ShoppingCart size={21} color="var(--teal)" />
@@ -417,16 +443,26 @@ export default function PurchaseInvoiceForm() {
           <div className="card-body">
             <div className="form-row">
               <div className="form-row-label">
-                Bill No.<span className="req">*</span>
+                Invoice No.<span className="req">*</span>
               </div>
-              <input
-                type="text"
-                className="input"
-                placeholder="Supplier's invoice/bill number"
-                value={billNo}
-                onChange={(e) => setBillNo(e.target.value)}
-                required
-              />
+              <div style={{ display: 'grid', gridTemplateColumns: '95px 1fr', gap: 8 }}>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Prefix"
+                  title="Purchase Prefix"
+                  value={billPrefix}
+                  onChange={(e) => setBillPrefix(e.target.value)}
+                />
+                <input
+                  type="number"
+                  min="1"
+                  className="input"
+                  value={billNumber}
+                  onChange={(e) => setBillNumber(e.target.value)}
+                  required
+                />
+              </div>
             </div>
 
             <div className="form-row">
@@ -876,6 +912,15 @@ export default function PurchaseInvoiceForm() {
                 >
                   Back
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-soft"
+                  disabled={saving}
+                  onClick={() => savePurchase(true)}
+                >
+                  <Printer size={15} />
+                  Save & Print
+                </button>
                 <button type="submit" className="btn btn-primary" disabled={saving}>
                   <Save size={15} />
                   {saving ? 'Saving...' : 'Save Purchase'}
@@ -885,6 +930,7 @@ export default function PurchaseInvoiceForm() {
           </div>
         </div>
       </div>
+    </form>
 
       <PartyDrawer
         open={vendorDrawerOpen}
@@ -900,9 +946,20 @@ export default function PurchaseInvoiceForm() {
         open={productDrawerOpen}
         onClose={() => setProductDrawerOpen(false)}
         onSaved={(newProd) => {
-          setProducts((prev) => [newProd, ...prev]);
+          setProducts((prev) =>
+            [...prev.filter((p) => p.id !== newProd.id), newProd].sort((a, b) =>
+              (a.name || '').localeCompare(b.name || '')
+            )
+          );
+          setItems((prev) => {
+            const emptyIdx = prev.findIndex((r) => !r.product_id && !r.product_name.trim());
+            if (emptyIdx !== -1) {
+              return prev.map((r, i) => (i === emptyIdx ? applyProductToRow(r, newProd) : r));
+            }
+            return [...prev, applyProductToRow(EMPTY_ROW(), newProd)];
+          });
         }}
       />
-    </form>
+    </>
   );
 }

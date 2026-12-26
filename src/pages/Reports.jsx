@@ -70,6 +70,7 @@ export default function Reports({ reportType = 'sales' }) {
   // Batch full-invoices PDF state
   const [batchDocs, setBatchDocs] = useState(null); // [{ invoice, items }]
   const [generatingAllPdf, setGeneratingAllPdf] = useState(false);
+  const [downloadingSingleId, setDownloadingSingleId] = useState(null);
   const [generatingSummaryPdf, setGeneratingSummaryPdf] = useState(false);
 
   const batchContainerRef = useRef(null);
@@ -103,7 +104,7 @@ export default function Reports({ reportType = 'sales' }) {
         const table = isSales ? 'sales_invoices' : 'purchase_invoices';
         const { data, error } = await supabase
           .from(table)
-          .select('*')
+          .select('*, party:parties(email)')
           .gte('invoice_date', activeRange.from)
           .lte('invoice_date', activeRange.to)
           .order('invoice_date', { ascending: true })
@@ -172,6 +173,46 @@ export default function Reports({ reportType = 'sales' }) {
 
     return { taxable, cgst, sgst, igst, tax, grand, settled, balance };
   }, [invoices, isSales]);
+
+  // Download a single invoice / purchase bill independently as A4 PDF
+  const handleDownloadSinglePDF = async (inv) => {
+    setDownloadingSingleId(inv.id);
+    try {
+      const itemsTable = isSales ? 'sales_invoice_items' : 'purchase_invoice_items';
+      const { data: docItems, error } = await supabase
+        .from(itemsTable)
+        .select('*')
+        .eq('invoice_id', inv.id)
+        .order('sr_no', { ascending: true });
+      if (error) throw error;
+
+      setBatchDocs([{ invoice: inv, items: docItems || [] }]);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      const container = batchContainerRef.current;
+      if (!container) throw new Error('Could not prepare PDF.');
+
+      const html2pdf = (await import('html2pdf.js')).default;
+      const rawNo = isSales ? inv.invoice_no_full : inv.bill_no;
+      const safeNo = (rawNo || '1').replace(/[^a-zA-Z0-9-_]/g, '_');
+      const prefix = isSales ? 'Invoice' : 'Purchase-Bill';
+      const opt = {
+        margin: 0,
+        filename: `${prefix}-${safeNo}.pdf`,
+        image: { type: 'jpeg', quality: 0.98 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#FFFFFF' },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      };
+      await html2pdf().set(opt).from(container).save();
+      toast.success(`Downloaded ${prefix}-${safeNo}.pdf`);
+    } catch (err) {
+      console.error(err);
+      toast.error(err.message || 'Failed to generate PDF.');
+    } finally {
+      setBatchDocs(null);
+      setDownloadingSingleId(null);
+    }
+  };
 
   // 1) Download All Full Invoices in Date Range / Financial Year into a Single Multi-Page PDF
   const handleDownloadAllInvoicesPDF = async () => {
@@ -618,7 +659,7 @@ export default function Reports({ reportType = 'sales' }) {
                   <th style={{ textAlign: 'right' }}>Grand Total</th>
                   <th style={{ textAlign: 'right' }}>{isSales ? 'Received' : 'Paid'}</th>
                   <th style={{ textAlign: 'right' }}>Balance</th>
-                  {isSales && <th className="no-print" style={{ textAlign: 'right' }}>View</th>}
+                  <th className="no-print" style={{ textAlign: 'right' }}>PDF / View</th>
                 </tr>
               </thead>
               <tbody>
@@ -654,18 +695,30 @@ export default function Reports({ reportType = 'sales' }) {
                       >
                         ₹ {formatINR(inv.balance_amount)}
                       </td>
-                      {isSales && (
-                        <td className="no-print" style={{ textAlign: 'right' }}>
+                      <td className="no-print" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            title="Download PDF"
+                            disabled={downloadingSingleId === inv.id || generatingAllPdf}
+                            onClick={() => handleDownloadSinglePDF(inv)}
+                          >
+                            <Download size={13} />
+                            {downloadingSingleId === inv.id ? '...' : 'PDF'}
+                          </button>
                           <button
                             type="button"
                             className="btn btn-soft btn-sm btn-icon"
-                            title="Open Invoice"
-                            onClick={() => navigate(`/sales/${inv.id}`)}
+                            title={isSales ? 'Open Sales Invoice' : 'Open Purchase Bill'}
+                            onClick={() =>
+                              navigate(isSales ? `/sales/${inv.id}` : `/purchases/${inv.id}`)
+                            }
                           >
                             <Eye size={13} />
                           </button>
-                        </td>
-                      )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -682,7 +735,7 @@ export default function Reports({ reportType = 'sales' }) {
                   <td style={{ textAlign: 'right' }}>₹ {formatINR(totals.grand)}</td>
                   <td style={{ textAlign: 'right' }}>₹ {formatINR(totals.settled)}</td>
                   <td style={{ textAlign: 'right' }}>₹ {formatINR(totals.balance)}</td>
-                  {isSales && <td className="no-print"></td>}
+                  <td className="no-print"></td>
                 </tr>
               </tbody>
             </table>
